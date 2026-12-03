@@ -1,5 +1,20 @@
 {
   "name": "claude-code-usage-self-check",
+  "displayName": "Usage Self-Check",
   "version": "0.1.0",
-  "description": "Let a long-running Claude Code agent check its own plan usage (5-hour and weekly windows), wrap up before the limit, make work durable, and schedule its own restart for when the window resets."
+  "description": "Lets a long-running Claude Code agent read its own plan usage (5-hour and weekly windows), decide when to continue, wrap up, or pause, make its work durable, and schedule its own restart for when the window resets.",
+  "author": {
+    "name": "paulagnivo",
+    "url": "https://github.com/paulagnivo"
+  },
+  "homepage": "https://github.com/paulagnivo/claude-code-usage-self-check",
+  "repository": "https://github.com/paulagnivo/claude-code-usage-self-check",
+  "license": "MIT",
+  "keywords": [
+    "usage",
+    "rate-limit",
+    "long-running",
+    "autonomous",
+    "restart"
+  ]
 }
