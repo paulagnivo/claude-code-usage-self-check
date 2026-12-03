@@ -1,0 +1,5 @@
+{
+  "name": "claude-code-usage-self-check",
+  "version": "0.1.0",
+  "description": "Let a long-running Claude Code agent check its own plan usage (5-hour and weekly windows), wrap up before the limit, make work durable, and schedule its own restart for when the window resets."
+}

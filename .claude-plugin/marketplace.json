@@ -1,0 +1,11 @@
+{
+  "name": "claude-code-usage-self-check",
+  "owner": { "name": "paulagnivo" },
+  "plugins": [
+    {
+      "name": "claude-code-usage-self-check",
+      "source": "./",
+      "description": "Long-running Claude Code agents: read plan usage, decide when to wrap up, and schedule a restart at the window reset."
+    }
+  ]
+}
