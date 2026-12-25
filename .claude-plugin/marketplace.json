@@ -1,11 +1,11 @@
 {
-  "name": "claude-code-usage-self-check",
+  "name": "usage-self-check",
   "owner": {
     "name": "paulagnivo"
   },
   "plugins": [
     {
-      "name": "claude-code-usage-self-check",
+      "name": "usage-self-check",
       "source": "./",
       "description": "Lets a long-running Claude Code agent read its own plan usage (5-hour and weekly windows), decide when to continue, wrap up, or pause, make its work durable, and schedule its own restart for when the window resets.",
       "displayName": "Usage Self-Check",
