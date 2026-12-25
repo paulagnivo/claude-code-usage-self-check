@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Turn a Claude plan-usage reading into a decision: continue, wrap_up, pause_and_restart or handover.
 
-Reads JSON on stdin (or --file) in any of three shapes and prints one JSON object.
+Reads JSON on stdin (or --file) in any of four shapes and prints one JSON object.
   1. Remote-session event (newest rate_limit_event): {"rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.57, "resetsAt": 1796299200}, "seven_day": {...}}}}
      (the event may sit inside {"events": [...]}; the first one is the newest)
   2. Status line input: {"rate_limits": {"five_hour": {"used_percentage": 57, "resets_at": 1796299200}, "seven_day": {...}}}
   3. Minimal get_session reading (no percentage): {"rate_limit_info": {"status": "allowed_warning", "rateLimitType": "five_hour", "resetsAt": 1796299200}}
-Usage: usage_plan.py [--file F] [--warn 85] [--stop 95] [--max-wait-hours 24] [--buffer-min 3] [--now EPOCH]
+  4. Desktop app get_usage result: {"plan": {"windows": [{"label": "5-hour limit", "percentUsed": 18, "resetsAt": "2026-12-25T21:10:00.000Z"}, ...]}}
+Usage: usage_plan.py [--file F] [--model ID] [--warn 85] [--stop 95] [--max-wait-hours 24] [--buffer-min 3] [--now EPOCH]
 """
-import argparse, json, sys, time
+import argparse, json, re, sys, time
+from datetime import datetime
 
 def pct_of(w):
     if "used_percentage" in w:
@@ -18,18 +20,37 @@ def pct_of(w):
         return u * 100 if u <= 1.0 else u
     return None
 
+def epoch(iso):
+    # Python before 3.11 accepts neither a trailing Z nor every length of fraction
+    return int(datetime.fromisoformat(re.sub(r"\.\d+", "", iso).replace("Z", "+00:00")).timestamp()) if iso else None
+
 def windows_from(data):
-    """Return {name: {"pct": float|None, "resets_at": int|None, "status": str|None}}."""
+    """Return {name: {"pct": float|None, "resets_at": int|None, "status": str|None}}; a per-model window also has "model"."""
     if isinstance(data, dict) and isinstance(data.get("events"), list) and data["events"]:
         data = data["events"][0]
     if isinstance(data, dict) and "payload" in data and isinstance(data["payload"], dict):
         data = data["payload"]
     out = {}
+    plan = data.get("plan") if isinstance(data, dict) else None
+    if isinstance(plan, dict) and isinstance(plan.get("windows"), list):
+        for w in plan["windows"]:
+            label = w.get("label") or "unknown"
+            low = label.lower()
+            name = "five_hour" if low.startswith("5-hour") else "seven_day" if "all models" in low else label
+            pct = w.get("percentUsed")
+            out[name] = {"pct": None if pct is None else float(pct), "resets_at": epoch(w.get("resetsAt")), "status": None}
+            if name == label and low.startswith("weekly") and "\u00b7" in label:
+                out[name]["model"] = low.split("\u00b7", 1)[1].strip()
+        return out
     info = data.get("rate_limit_info") if isinstance(data, dict) else None
     unified = (info or {}).get("unifiedWindows") if isinstance(info, dict) else None
     if isinstance(unified, dict):
         for name, w in unified.items():
             out[name] = {"pct": pct_of(w), "resets_at": w.get("resetsAt"), "status": w.get("status")}
+        # the overall status can be rejected while each window still says allowed
+        if info.get("status") in ("rejected", "allowed_warning"):
+            w = out.setdefault(info.get("rateLimitType") or "five_hour", {"pct": None, "resets_at": info.get("resetsAt"), "status": None})
+            w["status"] = info["status"]
         return out
     limits = data.get("rate_limits") if isinstance(data, dict) else None
     if isinstance(limits, dict):
@@ -46,7 +67,9 @@ def windows_from(data):
 def utc(ts):
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
 
-def decide(windows, now, warn=85.0, stop=95.0, max_wait_h=24.0, buffer_min=3.0):
+def decide(windows, now, warn=85.0, stop=95.0, max_wait_h=24.0, buffer_min=3.0, model=None):
+    if model:  # a limit on another model does not bind this session
+        windows = {n: w for n, w in windows.items() if not w.get("model") or w["model"] in model.lower()}
     live = {n: w for n, w in windows.items() if not w["resets_at"] or w["resets_at"] > now}
     if not live:
         return {"decision": "continue", "reason": "no usable window (none reported, or all already reset)"}
@@ -85,6 +108,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--file"); ap.add_argument("--warn", type=float, default=85.0); ap.add_argument("--stop", type=float, default=95.0)
     ap.add_argument("--max-wait-hours", type=float, default=24.0); ap.add_argument("--buffer-min", type=float, default=3.0)
+    ap.add_argument("--model", help="model id in use; per-model limits for other models are then ignored")
     ap.add_argument("--now", type=int, default=int(time.time()))
     a = ap.parse_args()
     raw = open(a.file).read() if a.file else sys.stdin.read()
@@ -92,7 +116,7 @@ def main():
         data = json.loads(raw)
     except ValueError:
         print(json.dumps({"decision": "continue", "reason": "input was not JSON: treat usage as unknown and keep going carefully"})); return 0
-    print(json.dumps(decide(windows_from(data), a.now, a.warn, a.stop, a.max_wait_hours, a.buffer_min), indent=2))
+    print(json.dumps(decide(windows_from(data), a.now, a.warn, a.stop, a.max_wait_hours, a.buffer_min, a.model), indent=2))
     return 0
 
 if __name__ == "__main__":
