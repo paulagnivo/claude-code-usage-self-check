@@ -85,7 +85,14 @@ def on_batch(d, st, note, now, conf):
     live = {n: w for n, w in windows.items() if w["resets_at"] and w["resets_at"] > now}
     # readings go out of date faster near the limit
     max_age = conf["check_minutes"] * (20 if any((w["pct"] or 0) >= 70 for w in live.values()) else 60)
-    if not live or now - mtime(WATCH) > max_age:
+    r = up.decide(live, now, conf["warn"], conf["stop"], conf["max_wait_hours"], model=str(d.get("model") or ""))
+    key = None
+    if r["decision"] != "continue":
+        w = live[r["binding_window"]]
+        key = f"{r['decision']}:{r['binding_window']}:{round(w['resets_at'] / 3600)}"
+    stale = not live or now - mtime(WATCH) > max_age
+    # usage cannot fall before the reset, so an old reading over a threshold still counts
+    if stale and (not key or key in st.get("warned", [])):
         # two requests without a reading: this session has no source, so stop asking
         if now - st["asked_at"] < max_age or st.get("asks", 0) >= 2:
             return None
@@ -94,13 +101,9 @@ def on_batch(d, st, note, now, conf):
         return context("PostToolBatch", "Usage self-check: there is no recent plan usage reading. Before starting new work, take one: "
             + ("call get_session with no arguments for this session's id, then list_events with that session_id, kinds [\"rate_limit_event\"] and limit 100 (a hook records the newest); otherwise " if CLOUD else "in the desktop app call mcp__ccd_session_mgmt__get_usage (load it with ToolSearch if needed; a hook records the result); elsewhere ")
             + "follow section 1 of the usage-self-check skill. If no source is available here, carry on.")
-    st.pop("asks", None)
-    r = up.decide(live, now, conf["warn"], conf["stop"], conf["max_wait_hours"], model=str(d.get("model") or ""))
-    if r["decision"] == "continue":
-        return None
-    w = live[r["binding_window"]]
-    key = f"{r['decision']}:{r['binding_window']}:{round(w['resets_at'] / 3600)}"
-    if key in st.setdefault("warned", []):
+    if not stale:
+        st.pop("asks", None)
+    if not key or key in st.setdefault("warned", []):
         return None
     st["warned"].append(key)
     if r["decision"] == "wrap_up":
@@ -118,9 +121,10 @@ def on_batch(d, st, note, now, conf):
                    "The reset is too far away to wait for, so do not schedule a restart: hand unfinished work over with the usage-self-check:usage-handoff skill. "
                    + f"It is now {up.utc(now)}. "
                    + ("Only this model is at its limit, so suggest that the user switches model and continues here."
+                      if r["other_model_can_continue"] else "Another limit is reached too, so switching model only helps once that one has reset."
                       if w.get("model") else "Other Claude agents on this account share the limit, so ask the user who takes over: "
                       "another account, another tool, or themselves.")))
-    pct = "at its limit" if w["pct"] is None else f"{w['pct']:.0f}% used"
+    pct = ("near" if r["decision"] == "wrap_up" else "at") + " its limit" if w["pct"] is None else f"{w['pct']:.0f}% used"
     return context("PostToolBatch", f"Usage self-check: {r['decision']}. {r['binding_window']} is {pct}, resets {up.utc(w['resets_at'])}. {todo}")
 
 def on_stop(d, st, note, now):
@@ -140,7 +144,9 @@ def prune(now):
 def on_session_start(st, note, conf):
     hit = st.pop("limit_hit", None)
     if not hit and not os.path.exists(note):
-        others = glob.glob(os.path.join(glob.escape(os.path.dirname(note)), ".usage-resume-*.md"))
+        # the name goes into the agent's context and may come from a cloned repository: accept only names the hooks write
+        others = [p for p in glob.glob(os.path.join(glob.escape(os.path.dirname(note)), ".usage-resume-*.md"))
+                  if re.fullmatch(r"\.usage-resume-[A-Za-z0-9_-]+\.md", os.path.basename(p))]
         if not others:
             return None
         other = max(others, key=mtime)
@@ -156,6 +162,19 @@ def on_session_start(st, note, conf):
             text += missed(mtime(note), conf)
     return context("SessionStart", text)
 
+def notices(event, st, bad):
+    """Things that went wrong out of sight, for the agent to pass on: (text, files to delete once told)."""
+    text, told = "", []
+    # only the path: the problem can quote a project file, which may come from a cloned repository
+    new = [path for path, _ in bad if path not in st.get("told_bad", [])]
+    if new:
+        st["told_bad"] = st.get("told_bad", []) + new
+        text += f"Usage self-check: {' and '.join(new)} has a mistake, so its thresholds are ignored. Tell the user, and that /usage-self-check:usage-config shows what is wrong. "
+    for sid, when, why, path in usage_config.failed_restarts() if event == "SessionStart" else []:
+        text += f"Usage self-check: the scheduled restart of session {sid} failed at {up.utc(when)} ({why}). Tell the user; details are in {usage_config.JOBS}/restart.log. "
+        told.append(path)
+    return text, told
+
 def handle(d, now):
     event, sid = d.get("hook_event_name"), d.get("session_id") or ""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
@@ -165,7 +184,7 @@ def handle(d, now):
         return None
     if d.get("agent_id"):  # the main session decides when to pause, not its subagents
         return None
-    conf = usage_config.load()[0]
+    conf, _, bad = usage_config.load()
     if not conf["enabled"]:
         return None
     path = os.path.join(STATE_DIR, sid + ".json")
@@ -183,9 +202,20 @@ def handle(d, now):
         prune(now)
     elif event == "StopFailure" and d.get("error") == "rate_limit":
         st.setdefault("limit_hit", now)  # keep the first: tasks may have been missed since then
+    told = []
+    if event in ("SessionStart", "PostToolBatch"):
+        text, told = notices(event, st, bad)
+        if text and out:
+            out["hookSpecificOutput"]["additionalContext"] += " " + text
+        elif text:
+            out = context(event, text)
+    # print first: a message that was not delivered must be sent again
+    if out:
+        print(json.dumps(out), flush=True)
     if json.dumps(st) != before:
         save(path, st)
-    return out
+    for p in told:
+        os.remove(p)
 
 def stream():
     for line in sys.stdin:
@@ -204,9 +234,7 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["stream"]:
             stream()
         else:
-            res = handle(json.load(sys.stdin), int(time.time()))
-            if res:
-                print(json.dumps(res))
+            handle(json.load(sys.stdin), int(time.time()))
     except Exception as e:
         if os.environ.get("USAGE_WATCH_DEBUG"):
             print(repr(e), file=sys.stderr)

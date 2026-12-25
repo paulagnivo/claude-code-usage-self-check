@@ -3,7 +3,7 @@
 
 Reads JSON on stdin (or --file) in any of four shapes and prints one JSON object.
   1. Remote-session event (newest rate_limit_event): {"rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.57, "resetsAt": 1796299200}, "seven_day": {...}}}}
-     (the event may sit inside {"events": [...]}; the first one is the newest)
+     (the event may sit inside {"events": [...]}; the latest created_at is used)
   2. Status line input: {"rate_limits": {"five_hour": {"used_percentage": 57, "resets_at": 1796299200}, "seven_day": {...}}}
   3. Minimal get_session reading (no percentage): {"rate_limit_info": {"status": "allowed_warning", "rateLimitType": "five_hour", "resetsAt": 1796299200}}
   4. Desktop app get_usage result: {"plan": {"windows": [{"label": "5-hour limit", "percentUsed": 18, "resetsAt": "2026-12-25T21:10:00.000Z"}, ...]}}
@@ -27,7 +27,7 @@ def epoch(iso):
 def windows_from(data):
     """Return {name: {"pct": float|None, "resets_at": int|None, "status": str|None}}; a per-model window also has "model"."""
     if isinstance(data, dict) and isinstance(data.get("events"), list) and data["events"]:
-        data = data["events"][0]
+        data = max(data["events"], key=lambda e: str(isinstance(e, dict) and e.get("created_at") or ""))
     if isinstance(data, dict) and "payload" in data and isinstance(data["payload"], dict):
         data = data["payload"]
     out = {}
@@ -88,7 +88,8 @@ def decide(windows, now, warn=85.0, stop=95.0, max_wait_h=24.0, buffer_min=3.0, 
         # every stopped window must have reset before work can resume, so wait for the latest
         name, w = max(stops.items(), key=lambda kv: kv[1]["resets_at"] or 0)
         restart = (w["resets_at"] + buffer_min * 60) if w["resets_at"] else None
-        res = {"decision": "pause_and_restart", "binding_window": name, "windows": snapshot}
+        res = {"decision": "pause_and_restart", "binding_window": name, "windows": snapshot,
+               "other_model_can_continue": all(w.get("model") for w in stops.values())}
         if restart is None:
             res.update(decision="handover", reason=f"{name} is at its limit and no reset time is known")
             return res
