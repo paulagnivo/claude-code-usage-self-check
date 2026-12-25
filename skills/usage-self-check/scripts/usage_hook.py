@@ -90,7 +90,7 @@ def on_batch(d, st, note, now, conf):
             return None
         st["asked_at"] = now
         return context("PostToolBatch", "Usage self-check: there is no recent plan usage reading. Before starting new work, take one: "
-            + ("" if CLOUD else "in the desktop app call mcp__ccd_session_mgmt__get_usage (load it with ToolSearch if needed; a hook records the result); elsewhere ")
+            + ("call get_session with no arguments for this session's id, then list_events with that session_id, kinds [\"rate_limit_event\"] and limit 100 (a hook records the newest); otherwise " if CLOUD else "in the desktop app call mcp__ccd_session_mgmt__get_usage (load it with ToolSearch if needed; a hook records the result); elsewhere ")
             + "follow section 1 of the usage-self-check skill. If no source is available here, carry on.")
     r = up.decide(live, now, conf["warn"], conf["stop"], conf["max_wait_hours"], model=str(d.get("model") or ""))
     if r["decision"] == "continue":
@@ -103,12 +103,14 @@ def on_batch(d, st, note, now, conf):
     if r["decision"] == "wrap_up":
         todo = "Finish what is in flight, start nothing new, and tell the user."
     else:
+        # a cloud machine runs on UTC, which is not the user's local time
+        local = "" if CLOUD or "restart_at_epoch" not in r else time.strftime("%Y-%m-%d %H:%M local time, ", time.localtime(r["restart_at_epoch"]))
         st["pause"] = {"at": now, "until": w["resets_at"]}
         todo = (f"Start nothing new. If work is unfinished, make it durable and write a resume note to {note} (what is done, what is in flight, "
                 f"the next step; {KEEP_NOTE}). Tell the user when the window resets, then end the turn. "
                 + ("Do not schedule a restart: the user has switched that off." if r["decision"] == "pause_and_restart" and conf["auto_restart"] == "never" else
                    ("Before ending, " if conf["auto_restart"] == "always" else "Only if you are running unattended or the user asked for auto-resume, ")
-                   + f"schedule a restart for {r['restart_at_utc']} ({time.strftime('%Y-%m-%d %H:%M', time.localtime(r['restart_at_epoch']))} local time, epoch {r['restart_at_epoch']}) as section 4 of the usage-self-check skill describes."
+                   + f"schedule a restart for {r['restart_at_utc']} ({local}epoch {r['restart_at_epoch']}) as section 4 of the usage-self-check skill describes."
                    if r["decision"] == "pause_and_restart" else
                    "The reset is too far away to wait for, so do not schedule a restart: hand unfinished work over with the usage-self-check:usage-handoff skill. "
                    + f"It is now {up.utc(now)}. "

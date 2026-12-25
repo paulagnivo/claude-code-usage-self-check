@@ -47,7 +47,7 @@ class Hook(unittest.TestCase):
         self.hook("PostToolUse", tool_response={"plan": {"windows": [{"label": "Weekly \u00b7 Fable", "percentUsed": 99, "resetsAt": iso(far)}]}})
         self.assertIn("switches model", self.batch(model="claude-fable-5-2"))
     def test_cloud_note_is_pushed(self):
-        self.reading(97); self.assertIn("commit it to the working branch and push", self.batch(cloud="true"))
+        self.reading(97); self.assertIn("commit it to the working branch and push", r := self.batch(cloud="true")); self.assertNotIn("local time", r)
         self.assertIn("push", self.hook("Stop", cloud="true")["reason"])
     def test_subagents_are_left_alone(self):
         self.reading(97); self.assertIsNone(self.batch(agent_id="a1"))
@@ -60,9 +60,9 @@ class Hook(unittest.TestCase):
         self.assertIn("Fable", self.batch(model="claude-fable-5-2"))
     def test_cloud_events_keep_their_own_age_and_the_newest_wins(self):
         def event(pct, age, **kw):
-            return {"created_at": iso(time.time() - age).replace(".000Z", ".123456789Z"), "payload": {"type": "rate_limit_event", "rate_limit_info":
-                    {"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": pct, "resetsAt": self.reset}}}}}
-        self.hook("PostToolUse", tool_response=[{"type": "text", "text": json.dumps({"data": [event(0.4, 900), event(0.88, 60), event(0.2, 3000)]})}])
+            return {"created_at": iso(time.time() - age).replace(".000Z", ".123456789Z"), "rate_limit_event": {"internal_anthropic_catchall": {"rate_limit_info":
+                    {"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": pct, "resetsAt": self.reset}}}}}}
+        self.hook("PostToolUse", tool_response=[{"type": "text", "text": json.dumps({"ccr": {"data": [event(0.4, 900), event(0.88, 60), event(0.2, 3000)]}})}])
         self.assertAlmostEqual(os.path.getmtime(self.watch), time.time() - 60, delta=5)
         self.hook("PostToolUse", tool_response={"events": [event(0.1, 5000)]})
         self.hook("PostToolUse", tool_response={"external_metadata": {"rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour", "resetsAt": self.reset}}})
