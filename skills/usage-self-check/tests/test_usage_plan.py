@@ -16,6 +16,10 @@ class Plan(unittest.TestCase):
         old = {"rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.99, "resetsAt": NOW + 600}}}}
         new = {"rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.10, "resetsAt": NOW + 600}}}}
         self.assertEqual(run({"events": [new, old]})["decision"], "continue")
+    def test_event_list_uses_the_latest_created_at(self):
+        old, new = ({"created_at": at, "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": u, "resetsAt": NOW + 600}}}}
+                    for at, u in (("2026-12-25T10:00:00Z", 0.10), ("2026-12-25T19:00:00Z", 0.99)))
+        self.assertEqual(run({"events": [old, new]})["decision"], "pause_and_restart")
     def test_wrap_up_at_warn(self):
         d = {"rate_limits": {"five_hour": {"used_percentage": 88, "resets_at": NOW + 7200}}}
         r = run(d); self.assertEqual(r["decision"], "wrap_up"); self.assertEqual(r["binding_window"], "five_hour")

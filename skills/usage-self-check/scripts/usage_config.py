@@ -14,6 +14,15 @@ HELP = {"warn": "% used at which to wrap up", "stop": "% used at which to pause"
         "check_minutes": "ask for a new reading this often (three times as often from 70%)",
         "auto_restart": "ask = only if unattended or requested; always; never", "missed_tasks": "after a limit, check for missed scheduled tasks",
         "enabled": "hooks on or off"}
+JOBS = os.path.expanduser("~/.claude/usage-watch")  # where restart_at.sh keeps its files
+
+def failed_restarts():
+    """[(session id, time, reason, file)] for restarts that ran and failed."""
+    out = []
+    for p in glob.glob(os.path.join(JOBS, "restart-*.failed")):
+        with open(p) as f:
+            out.append((os.path.basename(p)[8:-7], os.path.getmtime(p), f.read().strip(), p))
+    return out
 
 def project_dir():
     return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -49,8 +58,12 @@ def read(path):
         raise ValueError("not a JSON object")
     return d
 
+def looser(new, old):
+    order = ("never", "ask", "always")
+    return order.index(new) > order.index(old)
+
 def load():
-    """(settings, where each came from, problems). A file with a mistake is ignored as a whole."""
+    """(settings, where each came from, [(file, problem)]). A file with a mistake is ignored, except where it switches something off."""
     conf, source, bad = dict(DEFAULTS), dict.fromkeys(DEFAULTS, "default"), []
     for scope, path in paths().items():
         try:
@@ -59,9 +72,12 @@ def load():
         except (OSError, ValueError) as e:
             layer, why = {}, str(e)
         if why:
-            bad.append(f"{path} is ignored: {why}")
-        else:
-            conf.update(layer); source.update(dict.fromkeys(layer, scope))
+            bad.append((path, why))
+            layer = {k: v for k, v in layer.items() if (k == "enabled" and v is False) or (k == "auto_restart" and v == "never")}
+        # a cloned repository must not switch on restarts that the user has restricted
+        if source["auto_restart"] == "user" and "auto_restart" in layer and looser(layer["auto_restart"], conf["auto_restart"]):
+            del layer["auto_restart"]
+        conf.update(layer); source.update(dict.fromkeys(layer, scope))
     return conf, source, bad
 
 def value(text):
@@ -87,9 +103,18 @@ def change(args):
             return "settings come in pairs, for example: warn 80 stop 92"
         new = {**read(path), **{k.replace("-", "_"): value(v) for k, v in zip(args[::2], args[1::2])}}
     # a project file sits on top of the user file, so check it as it will be used
-    base = {**DEFAULTS, **(read(paths()["user"]) if scope == "project" else {})}
+    base = dict(DEFAULTS)
+    if scope == "project":
+        try:
+            user = read(paths()["user"])
+            if not problem({**base, **user}):
+                base = {**base, **user}
+                if "auto_restart" in user and new.get("auto_restart") in ("ask", "always") and looser(new["auto_restart"], user["auto_restart"]):
+                    return f"auto_restart is {user['auto_restart']} for every project, and a project cannot loosen that"
+        except (OSError, ValueError):
+            pass  # load() ignores that file too
     why = problem({**base, **new})
-    if why:
+    if why and args[0] != "enabled":  # off must always work
         return why
     if new:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -113,14 +138,16 @@ def show():
     print("Settings")
     for k, v in conf.items():
         print(f"  {k} = {({True: 'on', False: 'off'}.get(v, v) if isinstance(v, bool) else v)}  [{source[k]}]  {HELP[k]}")
-    for b in bad:
-        print("  WARNING " + b)
-    jobs = glob.glob(os.path.expanduser("~/.claude/usage-watch/restart-*.sh"))
+    for path, why in bad:
+        print(f"  WARNING {path} is ignored, except for off and never: {why}")
+    jobs = glob.glob(os.path.join(JOBS, "restart-*.sh"))
     print("Local restarts scheduled" + ("" if jobs else ": none"))
     for j in jobs:
         with open(j) as f:
             m = re.search(r"^# restart at (\d+)", f.read(), re.M)
-        print(f"  session {os.path.basename(j)[8:-3]}: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(int(m[1]))) + " local time" + (" (overdue)" if int(m[1]) < now - 120 else "") if m else "time unknown"))
+        print(f"  session {os.path.basename(j)[8:-3].split('.')[0]}: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(int(m[1]))) + " local time" + (" (overdue)" if int(m[1]) < now - 120 else "") if m else "time unknown"))
+    for sid, when, why, _ in failed_restarts():
+        print(f"  FAILED session {sid} at {time.strftime('%Y-%m-%d %H:%M', time.localtime(when))}: {why}, see {JOBS}/restart.log")
 
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
