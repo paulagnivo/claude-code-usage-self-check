@@ -86,12 +86,15 @@ def on_batch(d, st, note, now, conf):
     # readings go out of date faster near the limit
     max_age = conf["check_minutes"] * (20 if any((w["pct"] or 0) >= 70 for w in live.values()) else 60)
     if not live or now - mtime(WATCH) > max_age:
-        if now - st["asked_at"] < max_age:
+        # two requests without a reading: this session has no source, so stop asking
+        if now - st["asked_at"] < max_age or st.get("asks", 0) >= 2:
             return None
         st["asked_at"] = now
+        st["asks"] = st.get("asks", 0) + 1
         return context("PostToolBatch", "Usage self-check: there is no recent plan usage reading. Before starting new work, take one: "
             + ("call get_session with no arguments for this session's id, then list_events with that session_id, kinds [\"rate_limit_event\"] and limit 100 (a hook records the newest); otherwise " if CLOUD else "in the desktop app call mcp__ccd_session_mgmt__get_usage (load it with ToolSearch if needed; a hook records the result); elsewhere ")
             + "follow section 1 of the usage-self-check skill. If no source is available here, carry on.")
+    st.pop("asks", None)
     r = up.decide(live, now, conf["warn"], conf["stop"], conf["max_wait_hours"], model=str(d.get("model") or ""))
     if r["decision"] == "continue":
         return None

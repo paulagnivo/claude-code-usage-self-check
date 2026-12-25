@@ -49,6 +49,12 @@ class Hook(unittest.TestCase):
     def test_cloud_note_is_pushed(self):
         self.reading(97); self.assertIn("commit it to the working branch and push", r := self.batch(cloud="true")); self.assertNotIn("local time", r)
         self.assertIn("push", self.hook("Stop", cloud="true")["reason"])
+    def test_stops_asking_when_no_reading_ever_comes(self):
+        self.batch()
+        for expected in (True, True, False):
+            self.state(asked_at=time.time() - 1900); self.assertEqual(bool(self.batch()), expected)
+        self.reading(40); self.batch(); os.remove(self.watch)
+        self.state(asked_at=time.time() - 1900); self.assertTrue(self.batch())
     def test_subagents_are_left_alone(self):
         self.reading(97); self.assertIsNone(self.batch(agent_id="a1"))
     def test_get_usage_result_is_recorded_and_other_model_limits_ignored(self):
